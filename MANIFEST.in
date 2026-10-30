@@ -1,0 +1,8 @@
+include README.md LICENSE SECURITY.md CONTRIBUTING.md AGENTS.md CLAUDE.md CHANGELOG.md uv.lock
+recursive-include examples *.json
+recursive-include docs *.md
+recursive-include tests *.py
+prune skills
+prune backups
+prune .venv
+exclude sync.log system_prompt.md

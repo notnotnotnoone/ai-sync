@@ -1,0 +1,13 @@
+{
+  "local-example": {
+    "transport": "stdio",
+    "command": "python",
+    "args": ["-m", "your_mcp_server"],
+    "env": {}
+  },
+  "remote-example": {
+    "transport": "http",
+    "url": "https://example.invalid/mcp",
+    "headers": {}
+  }
+}

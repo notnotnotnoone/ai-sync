@@ -1,0 +1,29 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ['3.11', '3.13']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m ruff check ai_sync_engine.py sync_storage.py setup_links.py tests
+      - run: python -m ruff format --check ai_sync_engine.py sync_storage.py setup_links.py tests
+      - run: python -m pytest
+      - run: python -m build
+      - name: Smoke test built wheel away from checkout
+        shell: bash
+        run: |
+          python -m pip install --force-reinstall dist/*.whl
+          python -c "import tempfile, subprocess, sys; subprocess.run([sys.executable, '-I', '-m', 'ai_sync_engine', '--version'], cwd=tempfile.gettempdir(), check=True)"

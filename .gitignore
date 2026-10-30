@@ -1,0 +1,23 @@
+# Personal runtime content and imported third-party skills are never source.
+/skills/
+/backups/
+/system_prompt.md
+/sync.log
+*.log
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.toml
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+.coverage
+htmlcov/
+.claude/settings.local.json
+
