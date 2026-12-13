@@ -117,6 +117,35 @@ def test_plugin_skills_with_conflicting_names_are_rejected(configured):
         engine.plan_harvest(roots)
 
 
+def test_provider_overlay_syncs_only_to_single_tool(configured):
+    hub = Path(engine.SKILLS_HUB)
+    (hub / "common").mkdir(parents=True)
+    (hub / "common" / "SKILL.md").write_text("common")
+    providers = Path(engine.AI_SYNC_DIR) / "_providers"
+    (providers / "claude" / "claude-only").mkdir(parents=True)
+    (providers / "claude" / "claude-only" / "SKILL.md").write_text("claude")
+    claude_target = Path(dict(engine.SKILL_TARGETS)["claude"])
+    codex_target = Path(dict(engine.SKILL_TARGETS)["codex"])
+    apply_changes(engine.plan_skills({"claude", "codex"}), Path(engine.BACKUP_DIR))
+    assert (claude_target / "common" / "SKILL.md").read_text() == "common"
+    assert (claude_target / "claude-only" / "SKILL.md").read_text() == "claude"
+    assert (codex_target / "common" / "SKILL.md").read_text() == "common"
+    assert not (codex_target / "claude-only").exists()
+
+
+def test_manifest_allowlist_blocks_unlisted_downloads(configured):
+    hub = Path(engine.SKILLS_HUB)
+    (hub / "keep").mkdir(parents=True)
+    (hub / "keep" / "SKILL.md").write_text("keep")
+    (hub / "bulk-download").mkdir(parents=True)
+    (hub / "bulk-download" / "SKILL.md").write_text("junk")
+    Path(engine.AI_SYNC_DIR, "skills.manifest").write_text("keep\n")
+    target = Path(dict(engine.SKILL_TARGETS)["claude"])
+    apply_changes(engine.plan_skills({"claude"}), Path(engine.BACKUP_DIR))
+    assert (target / "keep" / "SKILL.md").read_text() == "keep"
+    assert not (target / "bulk-download").exists()
+
+
 def test_jsonc_sibling_is_not_shadowed_by_new_json(configured):
     target = Path(engine.CONFIG_PATHS["opencode_json"])
     target.parent.mkdir(parents=True)

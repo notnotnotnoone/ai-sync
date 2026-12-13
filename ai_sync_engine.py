@@ -345,19 +345,137 @@ def _plan_copy(files: dict[Path, bytes], destination: Path) -> list[Change]:
     return changes
 
 
+def _warn(message: str) -> None:
+    print(f"ai-sync skills: {message}", file=sys.stderr)
+
+
+def _read_skill_manifest() -> tuple[set[str] | None, set[str]]:
+    """Optional allowlist so bulk harvests/downloads never propagate on their own.
+
+    File: <hub>/skills.manifest — one skill dirname per line, `#` full-line
+    comments OK (inline `name # comment` is NOT stripped: keep names bare).
+    Missing file means sync everything (legacy behavior, warned when
+    provider overlays exist). Present file means only listed skills sync,
+    for both common and per-provider overlays. Returns (names|None, unmatched
+    checked by caller against on-disk skills).
+    """
+    path = Path(AI_SYNC_DIR) / "skills.manifest"
+    raw = read_bytes(path)
+    if raw is None:
+        return None, set()
+    names: set[str] = set()
+    for line in raw.decode("utf-8-sig").splitlines():
+        name = line.strip()
+        if name and not name.startswith("#"):
+            names.add(name)
+    return names, names
+
+
+def _skill_tree(skill_root: Path, prefix: Path) -> dict[Path, bytes]:
+    files = _tree_files(skill_root)
+    return {prefix / relative: content for relative, content in files.items()}
+
+
+def _check_skill_dir(path: Path, *, kind: str) -> bool:
+    """True if usable. Raises on links (fail closed, never silently follow).
+
+    Returns False (skip, no warning needed) for non-dirs, dot/underscore
+    names, or dirs without SKILL.md. Links raise SyncError so a planted or
+    accidental junction can never vanish silently or be followed.
+    """
+    if _is_link(path):
+        raise SyncError(f"Skill {kind} is a symlink or junction, refusing: {path}")
+    if not path.is_dir() or path.name.startswith(".") or path.name.startswith("_"):
+        return False
+    if not (path / "SKILL.md").is_file():
+        return False
+    return True
+
+
 def plan_skills(tools: set[str]) -> list[Change]:
+    """Copy hub skills additively; never delete destination-only provider skills.
+
+    Retains skills the destination already has (e.g. Claude-native artifacts /
+    visualize-style provider skills): this planner only creates/updates files,
+    it never emits deletions, so `plan_skills` + `apply_changes` cannot remove
+    provider-specific skills that were installed by the provider itself.
+
+    Layout (hub = `~/.ai-sync`, which holds `skills/` plus sidecars):
+      skills/<skill>/              → synced to every selected tool (common)
+      _providers/<tool>/<skill>/   → synced ONLY to that single provider.
+        Lives OUTSIDE skills/ on purpose: on junction topologies where every
+        tool target resolves to the same directory, anything inside skills/
+        is physically visible to all harnesses regardless of planner logic.
+      skills.manifest (hub root)   → optional allowlist; when present,
+        only listed skill names sync at all, so ad-hoc harvests/downloads
+        stay local until explicitly listed.
+
+    visualize decision: kept COMMON (not Claude-only). Its contract (inline
+    HTML conversation visuals) is harness-agnostic, and retention is
+    guaranteed either way since the planner never deletes.
+    """
     hub = Path(SKILLS_HUB)
     if not hub.exists():
         return []
-    files = _tree_files(hub)
+    manifest, _ = _read_skill_manifest()
+    provider_root = Path(AI_SYNC_DIR) / "_providers"
+    if manifest is None and provider_root.is_dir():
+        _warn("no skills.manifest — syncing everything (legacy fail-open). "
+              "Add one to stop bulk harvests propagating.")
+    common: list[str] = []
+    for child in sorted(hub.iterdir()):
+        if not _check_skill_dir(child, kind="common skill"):
+            continue
+        if manifest is not None and child.name not in manifest:
+            continue
+        common.append(child.name)
+    provider_skills: dict[str, list[str]] = {}
+    if provider_root.is_dir():
+        for tool_dir in sorted(provider_root.iterdir()):
+            if _is_link(tool_dir):
+                raise SyncError(f"Provider overlay is a symlink or junction: {tool_dir}")
+            if not tool_dir.is_dir() or tool_dir.name.startswith(".") or tool_dir.name.startswith("_"):
+                continue
+            if tool_dir.name not in TOOLS:
+                _warn(f"unknown provider overlay {tool_dir.name!r} — no such tool, skipping")
+                continue
+            names: list[str] = []
+            for skill_dir in sorted(tool_dir.iterdir()):
+                if not _check_skill_dir(skill_dir, kind=f"{tool_dir.name} provider skill"):
+                    continue
+                if manifest is not None and skill_dir.name not in manifest:
+                    continue
+                names.append(skill_dir.name)
+            if names:
+                provider_skills[tool_dir.name] = names
+    if manifest is not None:
+        on_disk = set(common) | {s for names in provider_skills.values() for s in names}
+        for name in sorted(manifest - on_disk):
+            _warn(f"manifest entry {name!r} matches no on-disk skill — typo or stale after a move?")
     changes = []
     seen = {hub.resolve()}
+    skipped: list[str] = []
     for name, filename in SKILL_TARGETS:
+        if name not in tools:
+            continue
         destination = Path(filename)
         resolved = destination.resolve()
-        if name in tools and resolved not in seen:
-            seen.add(resolved)
-            changes.extend(_plan_copy(files, destination))
+        if resolved in seen:
+            skipped.append(f"{name} ({filename})")
+            continue
+        seen.add(resolved)
+        overlap = set(common) & set(provider_skills.get(name, []))
+        for skill in sorted(overlap):
+            _warn(f"{skill!r}: provider overlay beats common for {name} — stale copy?")
+        files: dict[Path, bytes] = {}
+        for skill in common:
+            files.update(_skill_tree(hub / skill, Path(skill)))
+        for skill in provider_skills.get(name, []):
+            files.update(_skill_tree(provider_root / name / skill, Path(skill)))
+        changes.extend(_plan_copy(files, destination))
+    if skipped:
+        _warn("destination resolves to an already-planned directory (junction topology?) "
+              "— planner is a no-op for: " + ", ".join(skipped))
     return changes
 
 
